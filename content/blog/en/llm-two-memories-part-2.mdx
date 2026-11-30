@@ -169,7 +169,7 @@ That is a skills gap, not a chip gap. And it is the gap I described in Part 1: p
 
 ## Why I think the next step is open
 
-If you want to adjust both memories, you need access to the weights. The same goes for almost everything between the prompt and the weights: a trained cache, a generated adapter, weights that update while the model reads. With a closed model, that access is a favour, and it can be withdrawn. We just watched that happen: in May 2026, OpenAI began winding down its self-serve fine-tuning platform, and after January 6, 2027 nobody will be able to start a new training job there.
+If you want to adjust both memories, you need access to the weights. The same goes for almost everything between the prompt and the weights: a trained cache, a generated adapter, weights that update while the model reads. With a closed model, that access is a favour, and it can be withdrawn.
 
 **Even when you never touch them, closed weights are not really frozen.** They are frozen **for you**. The provider changes them on its own schedule. A Stanford and Berkeley team [measured the “same” GPT-4](https://arxiv.org/abs/2307.09009) three months apart and found it behaving quite differently. And a fine-tune on a closed model dies the day its base model is retired.
 
