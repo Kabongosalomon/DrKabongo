@@ -2,6 +2,21 @@ import fs from 'fs'
 import path from 'path'
 import matter from 'gray-matter'
 import { routing } from '@/i18n/routing'
+import { IS_DEV_DEPLOYMENT } from '@/lib/metadata'
+
+/**
+ * Draft posts stay visible during local development (`npm run dev`), on the
+ * `dev` branch deployment (`dev.drkabongo.com`, which is already `noindex`),
+ * or when explicitly opted in via `SHOW_DRAFT_POSTS=1`, and stay hidden on
+ * production (`main` -> `drkabongo.com`) until `draft` is removed or `false`.
+ */
+export function showDraftPosts(): boolean {
+  return (
+    process.env.NODE_ENV !== 'production' ||
+    IS_DEV_DEPLOYMENT ||
+    process.env.SHOW_DRAFT_POSTS === '1'
+  )
+}
 
 /**
  * Posts live in one folder per language: content/blog/<locale>/<slug>.mdx.
@@ -53,6 +68,8 @@ export interface PostMeta {
   readingTime: number
   /** Public path of the cover image, 1200 × 630 in proportion. */
   cover: string
+  /** When `true`, hidden on production until ready to publish. */
+  draft?: boolean
 }
 
 export interface Post extends PostMeta {
@@ -98,6 +115,7 @@ function readPost(locale: string, slug: string): Post {
     tags: data.tags ?? [],
     readingTime: estimateReadingTime(content),
     cover: coverFor(locale, slug),
+    draft: data.draft === true,
     content,
   }
 }
@@ -127,6 +145,16 @@ function listFiles(): Array<{ locale: string; slug: string }> {
   return files
 }
 
+function listVisibleFiles(): Array<{ locale: string; slug: string }> {
+  const includeDrafts = showDraftPosts()
+  return listFiles().filter(({ locale, slug }) => {
+    if (includeDrafts) return true
+    const raw = fs.readFileSync(path.join(BLOG_DIR, locale, `${slug}.mdx`), 'utf-8')
+    const { data } = matter(raw)
+    return data.draft !== true
+  })
+}
+
 const newestFirst = (a: PostMeta, b: PostMeta) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)
 
 function withoutContent(post: Post): PostMeta {
@@ -146,7 +174,7 @@ function lookupOrder(locale: string): string[] {
  * for languages with a fallback — posts that only exist in the fallback.
  */
 export function getPostsForLocale(locale: string): PostMeta[] {
-  const files = listFiles()
+  const files = listVisibleFiles()
   const slugs = new Set(files.map((file) => file.slug))
   const posts: PostMeta[] = []
   for (const slug of slugs) {
@@ -160,7 +188,7 @@ export function getPostsForLocale(locale: string): PostMeta[] {
 
 /** One post for a language, from its own folder or else its fallback's. */
 export function getPostForLocale(locale: string, slug: string): Post | null {
-  const files = listFiles()
+  const files = listVisibleFiles()
   const source = lookupOrder(locale).find((candidate) =>
     files.some((file) => file.locale === candidate && file.slug === slug),
   )
@@ -169,14 +197,14 @@ export function getPostForLocale(locale: string, slug: string): Post | null {
 
 /** The languages a post is actually written in (no fallbacks). */
 export function getPostLanguages(slug: string): string[] {
-  return listFiles()
+  return listVisibleFiles()
     .filter((file) => file.slug === slug)
     .map((file) => file.locale)
 }
 
 /** Every post file as written, in every language — for the sitemap and feed. */
 export function getAllPostFiles(): PostMeta[] {
-  return listFiles()
+  return listVisibleFiles()
     .map(({ locale, slug }) => withoutContent(readPost(locale, slug)))
     .sort(newestFirst)
 }

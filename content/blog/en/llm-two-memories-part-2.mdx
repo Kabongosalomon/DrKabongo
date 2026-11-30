@@ -1,0 +1,227 @@
+---
+title: "Beyond the Context Window: Teaching the Model Your Business"
+date: "2026-11-12"
+draft: true
+category: "AI"
+tags: ["llm", "fine-tuning", "lora", "context-engineering", "open-models", "mlops"]
+excerpt: "How far can the context window really scale, and how do we deal with context poisoning? Then the practical part: which lessons belong in the weights, why your own data is the one thing a competitor can’t copy, and what tuning a model really costs."
+---
+
+_Part 2 of 2: the way forward. Part 1, the diagnosis: [Your LLM Has Two Memories. You’re Only Using One.](/blog/llm-two-memories)_
+
+In [Part 1](/blog/llm-two-memories) I argued that most LLM systems have stopped learning. Here is the short version, in case you haven’t read it.
+
+An LLM answers from a distribution:
+
+$$
+p_\theta(\text{answer} \mid \text{context})
+$$
+
+You can change two things in that expression. **The weights**, $\theta$: the parametric memory, what the model learned by training. And **the context**: the non-parametric memory, what the model reads on each call. RAG, tools, MCP, agents and “memory” features all work on the context. In every one of them, $\theta$ does not move.
+
+The picture I used was a brilliant expert who cannot form new memories, working from a binder. Before each task they re-read the pages you hand them. It works surprisingly well. But the binder keeps growing, someone has to find the right pages, and some lessons can’t be written on a page at all.
+
+Part 1 ended on a question: so what do we do about it? My answer has two halves. First, why waiting for a bigger context window will not solve it. Then, what will.
+
+## How far can the context window go?
+
+**RAG, agents and MCP all work because of one thing: the context window became enormous.**
+
+GPT-3, in 2020, read about 2,000 tokens. Today’s flagship models read about a million. That is roughly 500 times more in six years, and it is the quiet reason RAG, agents and MCP are practical at all. You can’t paste a contract, a codebase and forty tool definitions into 2,000 tokens.
+
+So the natural plan is to wait. In five or ten years the window will be ten or a hundred times bigger again, and everything the company knows will fit.
+
+I think the window will keep growing. I don’t think that plan works, for three reasons. None of them is about the size of the window.
+
+**1. Holding is not using.** A model can accept a million tokens and still use them poorly.
+
+- [Lost in the Middle](https://arxiv.org/abs/2307.03172) showed that models use the start and the end of a long input better than the middle.
+- Chroma’s [Context Rot](https://www.trychroma.com/research/context-rot) report tested 18 models and found performance falling as inputs grew, even on simple tasks.
+- [NoLiMa](https://arxiv.org/abs/2502.05167) tested 13 models that all advertise at least 128,000 tokens. On questions that need a small inference instead of a word match, 11 of them fell below half of their short-context score at only 32,000 tokens.
+
+I saw a small version of this in my own research. In [a study on extracting leaderboards from AI papers](https://arxiv.org/abs/2407.02409), we gave fine-tuned Mistral and Llama-2 models either the whole paper, about 5,900 words on average, or a few selected sections of about 500. The whole paper scored lowest on F1 and on overall accuracy. The model had more to read and found less.
+
+The usable window is smaller than the advertised one.
+
+**2. Context is rent.** In a standard transformer, every token attends to every other token, so for a context of $n$ tokens the work grows roughly like $n^2$. **You pay per token, on every call, forever. Caching makes the repeated part cheaper. It doesn’t make it free.** Knowledge in the weights is paid for once, at training time, and costs nothing extra per call.
+
+**3. Reading is not learning.** This is the one that matters most. Whatever the model works out from its context, it works out for that one call. When the call ends, it is gone, and the next call starts from the same $\theta$. **A bigger window lets the model read more. It does not let it accumulate anything.**
+
+There is an exact version of this. A 2025 paper from Google Research, [Learning without training](https://arxiv.org/abs/2507.16003), proves that for a transformer block, reading a context gives the same output as removing the context and changing the block’s weights instead:
+
+$$
+T_W(\text{context},\, x) \;=\; T_{W + \Delta W}(x)
+$$
+
+Here $W$ is a weight matrix in the block’s MLP layer, and $\Delta W$ is a small rank-1 correction computed from the context. **So reading does act like a change to the weights. But $\Delta W$ is never stored**. It is different for every token the model processes, and it is gone when the call ends. **A context is a weight update the model is not allowed to keep.**
+
+**And a company’s history is already larger than any window.** The 20,000 support tickets in the demo further down come to about 8 million tokens, and that is one team’s record of one process.
+
+Here is my “personal” forecast, and it is only a forecast. Over the next five to ten years, context-side engineering will keep improving, and it will keep being worth doing. But it improves everyone’s system equally, because everyone rents the same model and the same window. **The gains that set a company apart will not come from a bigger window. They will come from what the model has learned that a competitor’s model has not.**
+
+## Context poisoning
+
+There is a second problem with putting everything in the context, and it grows with the context.
+
+**Poisoning by accident.** Drew Breunig gave it the name I use: a hallucination or an error gets into the context, and from then on it is referenced again and again. The model has no way to mark a sentence as “probably wrong.” Once it is in the window, it is simply part of what is given. Long agent sessions are the worst case, because the model’s own earlier output is most of the context.
+
+**Poisoning on purpose.** In a context window, data and instructions are the same thing: tokens. So a document can carry instructions. This is [indirect prompt injection](https://arxiv.org/abs/2302.12173): the attacker never talks to your model, they just plant text where it will be retrieved. The [PoisonedRAG](https://arxiv.org/abs/2402.07867) study added just five malicious passages per target question to a knowledge base of millions, and got the answer the attacker wanted 90% of the time. And when a system keeps long-term notes, the poison lasts: [MINJA](https://arxiv.org/abs/2503.03704) showed that an ordinary user can plant malicious records in an agent’s memory just by talking to it, and those records are then retrieved for other users’ requests.
+
+How do we solve it? Honestly: we haven’t. What we have are ways to reduce it.
+
+- Know where every piece of context came from, and treat anything from outside as untrusted.
+- Keep contexts short and fresh: summarise/compact, prune, start a clean session.
+- Give risky reading to a separate, isolated agent that can’t act.
+- Check outputs against something that isn’t the model.
+
+All of these help. None of them removes the cause, which is structural: **a context is assembled new on every call, from sources you don’t fully control, and it cannot be tested before it is used.**
+
+Now compare with a trained model. A training set can be curated. A trained model is a fixed object: you can run it against an evaluation set, measure it, and refuse to ship it. That is exactly the discipline classic ML built around retraining.
+
+I don’t want to oversell this. Training data can be poisoned too: a 2025 study by Anthropic and the UK AI Security Institute found that about 250 malicious documents were enough to plant a backdoor, whatever the size of the model. And a tuned model still reads a context, so it can still be injected. Tuning is not a cure. What it changes is **how much has to pass through the window on every call**, and therefore how much can go wrong there.
+
+## Weights are not the answer to everything
+
+So should everything move into the weights? No. On one point the evidence goes clearly against a “fine-tune everything” story.
+
+For **facts**, retrieval wins. A 2023 study, [Fine-Tuning or Retrieval?](https://arxiv.org/abs/2312.05934), compared the two ways of giving a model new knowledge. RAG beat fine-tuning consistently, and the authors found that models struggle to learn new facts through fine-tuning at all.
+
+Context also **generalises** better from a new fact. A 2025 Google DeepMind [study](https://arxiv.org/abs/2505.00661) gave models the same new information either in the context or through fine-tuning. Reading it in context supported several kinds of inference more flexibly, such as reversing a relation or making a simple deduction. Fine-tuning generalised better once its training data included reasoning the model had first done in context.
+
+But the two **add up**. In a Microsoft [case study on agriculture](https://arxiv.org/abs/2401.08406), fine-tuning improved accuracy by more than 6 points, and RAG added 5 more on top.
+
+So the question is not “RAG or fine-tuning?”. It is: **which lesson goes in which memory?**
+
+In the demo below, start with the three buttons next to “Quick starts” and press each one in turn. Watch two numbers: the tokens re-read on every call, and how many lessons are in a home that suits them. Then move single lessons yourself with their “Context” and “Weights” buttons, and read the verdict under each.
+
+<MemoryLab />
+
+What the three quick starts show: **everything in the context works, at 15,200 tokens on every call**, with three lessons squeezed into a few pages. Everything in the weights is worse: stale prices, private data inside a model. Split by kind, the prompt is seven times shorter and all six lessons are where they belong.
+
+The rule I take from this:
+
+- **Changes fast, must be exact, or belongs to one customer → context.** Prices, policies, order status, today’s news.
+- **Stable, and learned from many examples → weights.** Tone, format, judgement, classification, the corrections your experts keep making.
+
+## Your data is the only thing nobody else has
+
+Now put the pieces together and ask a business question. What makes your AI system better than your competitor’s?
+
+Not the model. You both rent the same one. Not the window. Not the retrieval stack: those are open-source libraries and well-known patterns. Not the prompt, which, as custom GPTs showed ([Part 1](/blog/llm-two-memories)), can be read and copied.
+
+What is left is your data. Not your documents, which RAG already uses. I mean the record of your work: which answer was accepted, which draft was corrected and how, which ticket went where, which deal closed, which customer left. **Inputs paired with outcomes.** That is exactly what a training set is.
+
+Used through the context, that record gives you a few retrieved examples per call. Used through the weights, all of it counts, and the result is a model that behaves in a way no one else’s does. It can’t be copied by reading a prompt, because it isn’t in the prompt.
+
+**So this is my claim. The companies that pull ahead will be the ones that invest in tuning models on their own business, beyond the context window.** Everyone else will have the same assistant as their competitors, with a different note attached.
+
+## Is efficient fine-tuning the way in?
+
+Mostly, yes. This is what changed the economics.
+
+Full fine-tuning updates every weight. [LoRA](https://arxiv.org/abs/2106.09685) freezes the original weight matrix $W$ and learns a small correction beside it:
+
+$$
+\begin{aligned}
+W' &= W + BA \\
+B &\in \mathbb{R}^{d \times r}, \quad A \in \mathbb{R}^{r \times k} \\
+r &\ll \min(d, k)
+\end{aligned}
+$$
+
+Instead of $dk$ numbers you train $r(d + k)$. For a $4096 \times 4096$ matrix and $r = 8$, that is 16.8 million numbers against 65,536. On GPT-3, the authors reported 10,000 times fewer trainable parameters and a third of the GPU memory. [QLoRA](https://arxiv.org/abs/2305.14314) added compression of the frozen weights, and fine-tuned a 65-billion-parameter model on a single 48 GB GPU.
+
+The intuition: you are not rewriting the expert’s education. You are adding a thin layer of experience from your company on top of it.
+
+And small tuned models can be very good at a narrow job. The [LoRA Land](https://arxiv.org/abs/2405.00732) report fine-tuned 310 small models across 31 tasks. On average they beat their own base models by 34 points, and GPT-4 by 10.
+
+One limit: [LoRA Learns Less and Forgets Less](https://arxiv.org/abs/2405.09673). On hard domains like code and maths it fell clearly short of full fine-tuning, while keeping more of what the model already knew. A low-rank correction can only move the model so far. It is a good first step. It is not always the last one.
+
+## Between the prompt and the weights
+
+So far I have drawn two boxes, context and weights, and one way into the second box: LoRA. The real picture has a band between the two boxes, and a lot of current research lives there. I count three families.
+
+**1. Notes the system writes for itself.** Agent memory, as in [MemGPT](https://arxiv.org/abs/2310.08560), lets the model save notes and read them back later. [ACE](https://arxiv.org/abs/2510.04618) keeps a playbook and revises it after each task, from what worked and what failed. This is real accumulation, and it works with a closed model. **But it is still the binder. The expert now writes some of the pages, and every page still has to be found, re-read and trusted on every call**.
+
+**2. A context that is trained instead of written.** [Prompt tuning](https://arxiv.org/abs/2104.08691) keeps the model frozen and learns a short sequence of vectors by gradient descent, placed in front of the input. [Cartridges](https://arxiv.org/abs/2506.06266) does this for a whole corpus: it trains a compact cache offline, and it matched putting the full corpus in the context with 38.6 times less memory. These are parameters. They sit beside the model instead of inside it.
+
+**3. A document turned into weights.** [Doc-to-LoRA](https://arxiv.org/abs/2602.15902) trains a second network that reads a document and produces a LoRA adapter for it in a single pass. The model can then answer questions about the document without reading it again. [Test-time training](https://arxiv.org/abs/2604.06169) goes further and updates a small part of the weights while the model reads.
+
+Three things I take from this band:
+
+- **The direction.** Each of these moves something out of the prompt and into something learned. The research is walking toward the parametric side.
+- **The access.** Only the first family works through an API that accepts text. The others need the inside of the model: its cache, a place to attach an adapter, or the weights themselves.
+- **The maturity.** Notes are in everyday use, and prompt tuning has been available for years. The rest are research results. For a team starting today, LoRA is still the practical tool.
+
+## The cost and the skills
+
+“Not everyone has chips like Google.” True, and it matters less than it sounds.
+
+Chips decide who can **build** a frontier model from nothing. That takes data centres. **Adapting** an open model to your business can be done on a single rented GPU.
+
+The real costs are elsewhere:
+
+- **Data.** Turning tickets, corrections and outcomes into clean training examples. Most companies have the raw material and have never organised it.
+- **Evaluation.** You can’t retrain safely if you can’t measure whether the new version is better. This is the scarcest skill, and you need it even if you never fine-tune.
+- **Operations.** Serving a model, watching it, re-tuning when the base model changes.
+
+That is a skills gap, not a chip gap. And it is the gap I described in Part 1: plenty of engineers, few people trained to change weights safely. It is also the MLOps discipline that classic ML teams already built.
+
+## Why I think the next step is open
+
+If you want to adjust both memories, you need access to the weights. The same goes for almost everything between the prompt and the weights: a trained cache, a generated adapter, weights that update while the model reads. With a closed model, that access is a favour, and it can be withdrawn. We just watched that happen: in May 2026, OpenAI began winding down its self-serve fine-tuning platform, and after January 6, 2027 nobody will be able to start a new training job there.
+
+**Even when you never touch them, closed weights are not really frozen.** They are frozen **for you**. The provider changes them on its own schedule. A Stanford and Berkeley team [measured the “same” GPT-4](https://arxiv.org/abs/2307.09009) three months apart and found it behaving quite differently. And a fine-tune on a closed model dies the day its base model is retired.
+
+**With open weights you hold the file. You can tune it, shrink it, run it where your data is allowed to be, and keep it for as long as you like.**
+
+I should be upfront about the other side. **The market is moving the opposite way right now, the best closed models are still stronger in general ability, and running your own model is real work**. So this is my perspective, not a fact:
+
+The frontier model stays, for the rare and hard questions. A small open model, tuned on your own data, takes the stable, high-volume core of the work. And the context carries what changed this week.
+
+## What to do in practice
+
+- Keep RAG and tools for facts. They are the right home for them.
+- Start saving the learning signal today: corrections, edits, accepted and rejected answers. That is your training data, whether you use it this year or not.
+- Build an evaluation set before anything else.
+- Pick one narrow, stable, high-volume task. Tune a small open model on it with LoRA. Compare with your current prompt.
+- Retrain on a schedule, the way you would have with any other model.
+- Put at least one person who can read a loss curve next to the engineers who build the pipelines.
+
+> **Context tells the model what is true today.**
+>
+> **Training is how it gets better at your work.**
+
+You need both. Right now, most of us are only doing the first.
+
+If you could teach a model one thing about your business that doesn’t fit in a prompt, what would it be? Tell me in the comments.
+
+## Sources
+
+- Lewis et al., [Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks](https://arxiv.org/abs/2005.11401), NeurIPS 2020
+- Liu et al., [Lost in the Middle: How Language Models Use Long Contexts](https://arxiv.org/abs/2307.03172), TACL 2023
+- Hong, Troynikov and Huber, [Context Rot](https://www.trychroma.com/research/context-rot), Chroma, 2025
+- Modarressi et al., [NoLiMa: Long-Context Evaluation Beyond Literal Matching](https://arxiv.org/abs/2502.05167), ICML 2025
+- Kabongo, D’Souza and Auer, [Effective Context Selection in LLM-based Leaderboard Generation: An Empirical Study](https://arxiv.org/abs/2407.02409), NLDB 2024
+- Dherin et al., [Learning without training: The implicit dynamics of in-context learning](https://arxiv.org/abs/2507.16003), Google Research, 2025
+- Breunig, [How Long Contexts Fail](https://www.dbreunig.com/2025/06/22/how-contexts-fail-and-how-to-fix-them.html), 2025
+- Greshake et al., [Not What You’ve Signed Up For: Indirect Prompt Injection](https://arxiv.org/abs/2302.12173), 2023
+- Zou et al., [PoisonedRAG](https://arxiv.org/abs/2402.07867), 2024
+- Dong et al., [Memory Injection Attacks on LLM Agents via Query-Only Interaction](https://arxiv.org/abs/2503.03704), 2025
+- Anthropic, UK AI Security Institute and the Alan Turing Institute, [A small number of samples can poison LLMs of any size](https://www.anthropic.com/research/small-samples-poison), 2025
+- Ovadia et al., [Fine-Tuning or Retrieval? Comparing Knowledge Injection in LLMs](https://arxiv.org/abs/2312.05934), 2023
+- Balaguer et al., [RAG vs Fine-tuning: Pipelines, Tradeoffs, and a Case Study on Agriculture](https://arxiv.org/abs/2401.08406), 2024
+- Lampinen et al., [On the generalization of language models from in-context learning and finetuning: a controlled study](https://arxiv.org/abs/2505.00661), Google DeepMind, 2025
+- Hu et al., [LoRA: Low-Rank Adaptation of Large Language Models](https://arxiv.org/abs/2106.09685), 2021
+- Dettmers et al., [QLoRA: Efficient Finetuning of Quantized LLMs](https://arxiv.org/abs/2305.14314), 2023
+- Zhao et al., [LoRA Land: 310 Fine-tuned LLMs that Rival GPT-4](https://arxiv.org/abs/2405.00732), 2024
+- Biderman et al., [LoRA Learns Less and Forgets Less](https://arxiv.org/abs/2405.09673), 2024
+- Packer et al., [MemGPT: Towards LLMs as Operating Systems](https://arxiv.org/abs/2310.08560), 2023
+- Zhang et al., [Agentic Context Engineering: Evolving Contexts for Self-Improving Language Models](https://arxiv.org/abs/2510.04618), ICLR 2026
+- Lester, Al-Rfou and Constant, [The Power of Scale for Parameter-Efficient Prompt Tuning](https://arxiv.org/abs/2104.08691), EMNLP 2021
+- Eyuboglu et al., [Cartridges: Lightweight and general-purpose long context representations via self-study](https://arxiv.org/abs/2506.06266), ICLR 2026
+- Charakorn et al., [Doc-to-LoRA: Learning to Instantly Internalize Contexts](https://arxiv.org/abs/2602.15902), ICML 2026
+- Feng et al., [In-Place Test-Time Training](https://arxiv.org/abs/2604.06169), ICLR 2026
+- Chen, Zaharia and Zou, [How Is ChatGPT’s Behavior Changing over Time?](https://arxiv.org/abs/2307.09009), 2023
+- Menlo Ventures, The State of Generative AI in the Enterprise, [2024](https://menlovc.com/2024-the-state-of-generative-ai-in-the-enterprise/) and [2025](https://menlovc.com/perspective/2025-the-state-of-generative-ai-in-the-enterprise/)
+- OpenAI, [API deprecations: update to self-serve fine-tuning](https://developers.openai.com/api/docs/deprecations), May 2026

@@ -1,0 +1,227 @@
+---
+title: "Au-delà de la fenêtre de contexte : apprendre votre métier au modèle"
+date: "2026-11-12"
+draft: true
+category: "IA"
+tags: ["llm", "fine-tuning", "lora", "ingenierie-de-contexte", "modeles-ouverts", "mlops"]
+excerpt: "Jusqu’où la fenêtre de contexte peut-elle vraiment aller, et que faire de l’empoisonnement du contexte ? Puis la pratique : quelles leçons vont dans les poids, pourquoi vos propres données sont la seule chose qu’un concurrent ne peut pas copier, et ce que coûte vraiment l’ajustement d’un modèle."
+---
+
+_Partie 2 sur 2 : la voie à suivre. Partie 1, le diagnostic : [Votre LLM a deux mémoires. Vous n’en utilisez qu’une.](/fr/blog/llm-two-memories)_
+
+Dans la [partie 1](/fr/blog/llm-two-memories), j’ai soutenu que la plupart des systèmes à base de LLM ont cessé d’apprendre. En voici la version courte, au cas où vous ne l’auriez pas lue.
+
+Un LLM répond à partir d’une distribution :
+
+$$
+p_\theta(\text{réponse} \mid \text{contexte})
+$$
+
+On peut changer deux choses dans cette expression. **Les poids**, $\theta$ : la mémoire paramétrique, ce que le modèle a appris par l’entraînement. Et **le contexte** : la mémoire non paramétrique, ce que le modèle lit à chaque appel. RAG, outils, MCP, agents et fonctions de « mémoire » agissent tous sur le contexte. Dans chacun d’eux, $\theta$ ne bouge pas.
+
+L’image que j’ai utilisée était celle d’un expert brillant qui ne peut pas former de nouveaux souvenirs, et qui travaille avec un classeur. Avant chaque tâche, il relit les pages qu’on lui donne. Cela marche étonnamment bien. Mais le classeur ne cesse de s’épaissir, quelqu’un doit trouver les bonnes pages, et certaines leçons ne peuvent pas s’écrire sur une page.
+
+La partie 1 se terminait sur une question : alors, que fait-on ? Ma réponse tient en deux temps. D’abord, pourquoi attendre une fenêtre de contexte plus grande ne réglera rien. Ensuite, ce qui le fera.
+
+## Jusqu’où la fenêtre de contexte peut-elle aller ?
+
+**RAG, agents et MCP fonctionnent tous grâce à une chose : la fenêtre de contexte est devenue énorme.**
+
+GPT-3, en 2020, lisait environ 2 000 tokens. Les modèles phares d’aujourd’hui en lisent environ un million. C’est à peu près 500 fois plus en six ans, et c’est la raison discrète pour laquelle RAG, agents et MCP sont praticables. On ne colle pas un contrat, une base de code et quarante définitions d’outils dans 2 000 tokens.
+
+Le plan naturel est donc d’attendre. Dans cinq ou dix ans, la fenêtre sera encore dix ou cent fois plus grande, et tout ce que l’entreprise sait y tiendra.
+
+Je pense que la fenêtre va continuer de grandir. Je ne pense pas que ce plan fonctionne, pour trois raisons. Aucune ne concerne la taille de la fenêtre.
+
+**1. Contenir n’est pas utiliser.** Un modèle peut accepter un million de tokens et mal s’en servir.
+
+- [Lost in the Middle](https://arxiv.org/abs/2307.03172) a montré que les modèles exploitent mieux le début et la fin d’une longue entrée que le milieu.
+- Le rapport [Context Rot](https://www.trychroma.com/research/context-rot) de Chroma a testé 18 modèles et constaté que les performances baissent quand l’entrée s’allonge, même sur des tâches simples.
+- [NoLiMa](https://arxiv.org/abs/2502.05167) a testé 13 modèles qui annoncent tous au moins 128 000 tokens. Sur des questions qui demandent une petite inférence au lieu d’une simple correspondance de mots, 11 d’entre eux sont tombés sous la moitié de leur score en contexte court, à seulement 32 000 tokens.
+
+J’ai observé une petite version de ce phénomène dans mes propres recherches. Dans [une étude sur l’extraction de classements à partir d’articles d’IA](https://arxiv.org/abs/2407.02409), nous avons donné à des modèles Mistral et Llama-2 affinés soit l’article entier, environ 5 900 mots en moyenne, soit quelques sections choisies, environ 500 mots. L’article entier a obtenu les scores les plus bas en F1 et en exactitude globale. Le modèle avait plus à lire et trouvait moins.
+
+La fenêtre utilisable est plus petite que la fenêtre annoncée.
+
+**2. Le contexte est un loyer.** Dans un transformer standard, chaque token prête attention à tous les autres : pour un contexte de $n$ tokens, le travail croît à peu près comme $n^2$. **On paie par token, à chaque appel, indéfiniment. La mise en cache rend la partie répétée moins chère. Elle ne la rend pas gratuite.** Une connaissance dans les poids se paie une fois, à l’entraînement, et ne coûte rien de plus par appel.
+
+**3. Lire n’est pas apprendre.** C’est le point qui compte le plus. Ce que le modèle déduit de son contexte, il le déduit pour cet appel-là. Quand l’appel se termine, c’est perdu, et l’appel suivant repart du même $\theta$. **Une fenêtre plus grande permet au modèle de lire davantage. Elle ne lui permet pas d’accumuler quoi que ce soit.**
+
+Il en existe une version exacte. Un article de 2025 de Google Research, [Learning without training](https://arxiv.org/abs/2507.16003), démontre que, pour un bloc de transformer, lire un contexte donne la même sortie que retirer le contexte et modifier à la place les poids du bloc :
+
+$$
+T_W(\text{contexte},\, x) \;=\; T_{W + \Delta W}(x)
+$$
+
+Ici, $W$ est une matrice de poids de la couche MLP du bloc, et $\Delta W$ est une petite correction de rang 1 calculée à partir du contexte. **Lire agit donc bien comme une modification des poids. Mais $\Delta W$ n’est jamais stocké**. Il est différent pour chaque token que le modèle traite, et il disparaît à la fin de l’appel. **Un contexte est une mise à jour des poids que le modèle n’a pas le droit de garder.**
+
+**Et l’histoire d’une entreprise dépasse déjà n’importe quelle fenêtre.** Les 20 000 tickets de support de la démo plus bas représentent environ 8 millions de tokens, et ce n’est que l’historique d’une équipe sur un processus.
+
+Voici ma prévision « personnelle », et ce n’est qu’une prévision. Dans les cinq à dix ans qui viennent, l’ingénierie côté contexte va continuer de progresser, et elle continuera de valoir la peine. Mais elle améliore le système de tout le monde de la même façon, puisque tout le monde loue le même modèle et la même fenêtre. **Les gains qui distinguent une entreprise ne viendront pas d’une fenêtre plus grande. Ils viendront de ce que son modèle a appris et que celui du concurrent n’a pas appris.**
+
+## L’empoisonnement du contexte
+
+Tout mettre dans le contexte pose un second problème, et il grandit avec le contexte.
+
+**L’empoisonnement par accident.** Drew Breunig lui a donné le nom que j’utilise : une hallucination ou une erreur entre dans le contexte, et à partir de là elle est reprise encore et encore. Le modèle n’a aucun moyen de marquer une phrase comme « probablement fausse ». Une fois dans la fenêtre, elle fait simplement partie de ce qui est donné. Les longues sessions d’agents sont le pire cas, car la majeure partie du contexte y est constituée des sorties précédentes du modèle.
+
+**L’empoisonnement volontaire.** Dans une fenêtre de contexte, données et instructions sont la même chose : des tokens. Un document peut donc porter des instructions. C’est l’[injection de prompt indirecte](https://arxiv.org/abs/2302.12173) : l’attaquant ne parle jamais à votre modèle, il dépose du texte là où il sera retrouvé. L’étude [PoisonedRAG](https://arxiv.org/abs/2402.07867) a ajouté seulement cinq passages malveillants par question visée à une base de connaissances de plusieurs millions de textes, et a obtenu la réponse voulue par l’attaquant dans 90 % des cas. Et quand un système conserve des notes à long terme, le poison dure : [MINJA](https://arxiv.org/abs/2503.03704) a montré qu’un simple utilisateur peut déposer des enregistrements malveillants dans la mémoire d’un agent rien qu’en lui parlant, et que ces enregistrements sont ensuite retrouvés pour les demandes d’autres utilisateurs.
+
+Comment résout-on cela ? Honnêtement : on ne l’a pas résolu. On dispose de moyens de le réduire.
+
+- Savoir d’où vient chaque élément du contexte, et traiter tout ce qui vient de l’extérieur comme non fiable.
+- Garder des contextes courts et frais : résumer/compacter, élaguer, repartir d’une session propre.
+- Confier les lectures risquées à un agent séparé, isolé, qui ne peut pas agir.
+- Vérifier les sorties avec autre chose que le modèle.
+
+Tout cela aide. Rien de cela ne supprime la cause, qui est structurelle : **un contexte est assemblé à neuf à chaque appel, à partir de sources qu’on ne maîtrise pas entièrement, et il ne peut pas être testé avant d’être utilisé.**
+
+Comparez avec un modèle entraîné. Un jeu d’entraînement peut être trié. Un modèle entraîné est un objet fixe : on peut le faire passer sur un jeu d’évaluation, le mesurer, et refuser de le mettre en service. C’est exactement la discipline que le ML classique avait construite autour du réentraînement.
+
+Je ne veux pas survendre cet argument. Les données d’entraînement peuvent être empoisonnées elles aussi : une étude de 2025 d’Anthropic et de l’AI Security Institute britannique a montré qu’environ 250 documents malveillants suffisaient à implanter une porte dérobée, quelle que soit la taille du modèle. Et un modèle ajusté lit toujours un contexte, il reste donc exposé à l’injection. L’ajustement n’est pas un remède. Ce qu’il change, c’est **la quantité de choses qui doit passer par la fenêtre à chaque appel**, et donc ce qui peut mal y tourner.
+
+## Les poids ne sont pas la réponse à tout
+
+Faut-il alors tout déplacer dans les poids ? Non. Sur un point, les preuves vont clairement contre une histoire du type « tout passer en fine-tuning ».
+
+Pour les **faits**, la recherche documentaire gagne. Une étude de 2023, [Fine-Tuning or Retrieval?](https://arxiv.org/abs/2312.05934), a comparé les deux façons de donner de nouvelles connaissances à un modèle. Le RAG a battu le fine-tuning de façon constante, et les auteurs ont constaté que les modèles ont du mal à apprendre de nouveaux faits par fine-tuning.
+
+Le contexte **généralise** aussi mieux à partir d’un fait nouveau. Une [étude](https://arxiv.org/abs/2505.00661) de Google DeepMind, en 2025, a donné à des modèles la même information nouvelle soit dans le contexte, soit par fine-tuning. Lue dans le contexte, elle permettait plusieurs types d’inférence avec plus de souplesse, par exemple inverser une relation ou faire une déduction simple. Le fine-tuning généralisait mieux dès que ses données d’entraînement incluaient un raisonnement que le modèle avait d’abord fait en contexte.
+
+Mais les deux **s’additionnent**. Dans une [étude de cas de Microsoft sur l’agriculture](https://arxiv.org/abs/2401.08406), le fine-tuning a amélioré la précision de plus de 6 points, et le RAG en a ajouté 5 de plus par-dessus.
+
+La question n’est donc pas « RAG ou fine-tuning ? ». C’est : **quelle leçon va dans quelle mémoire ?**
+
+Dans la démo ci-dessous, commencez par les trois boutons à côté de « Départs rapides » et appuyez sur chacun à tour de rôle. Regardez deux nombres : les tokens relus à chaque appel, et le nombre de leçons rangées au bon endroit. Déplacez ensuite les leçons une à une avec leurs boutons « Contexte » et « Poids », et lisez le verdict sous chacune.
+
+<MemoryLab />
+
+Ce que montrent les trois départs rapides : **tout dans le contexte fonctionne, pour 15 200 tokens à chaque appel**, avec trois leçons compressées en quelques pages. Tout dans les poids est pire : des prix périmés, des données privées dans un modèle. Réparti par nature, le prompt est sept fois plus court et les six leçons sont à leur place.
+
+La règle que j’en retiens :
+
+- **Change vite, doit être exact, ou appartient à un seul client → contexte.** Prix, politiques, statut de commande, nouvelles du jour.
+- **Stable, et appris à partir de nombreux exemples → poids.** Ton, format, jugement, classification, les corrections que vos experts refont sans cesse.
+
+## Vos données sont la seule chose que personne d’autre n’a
+
+Assemblons maintenant les pièces et posons une question d’entreprise. Qu’est-ce qui rend votre système d’IA meilleur que celui de votre concurrent ?
+
+Pas le modèle. Vous louez tous les deux le même. Pas la fenêtre. Pas la chaîne de recherche documentaire : ce sont des bibliothèques open source et des schémas bien connus. Pas le prompt, qui, comme l’ont montré les GPT personnalisés ([partie 1](/fr/blog/llm-two-memories)), peut être lu et copié.
+
+Il reste vos données. Pas vos documents, que le RAG utilise déjà. Je parle de la trace de votre travail : quelle réponse a été acceptée, quel brouillon a été corrigé et comment, quel ticket est allé où, quelle vente s’est conclue, quel client est parti. **Des entrées associées à des résultats.** C’est exactement ce qu’est un jeu d’entraînement.
+
+Utilisée par le contexte, cette trace vous donne quelques exemples retrouvés par appel. Utilisée par les poids, elle compte tout entière, et le résultat est un modèle qui se comporte comme aucun autre. On ne peut pas le copier en lisant un prompt, parce que ce n’est pas dans le prompt.
+
+**Voici donc ma thèse. Les entreprises qui prendront de l’avance seront celles qui investissent pour ajuster des modèles à leur propre activité, au-delà de la fenêtre de contexte.** Toutes les autres auront le même assistant que leurs concurrents, avec une note différente épinglée dessus.
+
+## Le fine-tuning efficace est-il la porte d’entrée ?
+
+En grande partie, oui. C’est ce qui a changé l’équation économique.
+
+Le fine-tuning complet met à jour tous les poids. [LoRA](https://arxiv.org/abs/2106.09685) gèle la matrice de poids d’origine $W$ et apprend une petite correction à côté :
+
+$$
+\begin{aligned}
+W' &= W + BA \\
+B &\in \mathbb{R}^{d \times r}, \quad A \in \mathbb{R}^{r \times k} \\
+r &\ll \min(d, k)
+\end{aligned}
+$$
+
+Au lieu de $dk$ nombres, on en entraîne $r(d + k)$. Pour une matrice $4096 \times 4096$ et $r = 8$, cela fait 16,8 millions de nombres contre 65 536. Sur GPT-3, les auteurs ont rapporté 10 000 fois moins de paramètres à entraîner et trois fois moins de mémoire GPU. [QLoRA](https://arxiv.org/abs/2305.14314) y a ajouté la compression des poids gelés, et a affiné un modèle de 65 milliards de paramètres sur un seul GPU de 48 Go.
+
+L’intuition : on ne réécrit pas la formation de l’expert. On ajoute par-dessus une fine couche d’expérience venue de votre entreprise.
+
+Et de petits modèles affinés peuvent être très bons sur une tâche étroite. Le rapport [LoRA Land](https://arxiv.org/abs/2405.00732) a affiné 310 petits modèles sur 31 tâches. En moyenne, ils ont dépassé leurs propres modèles de base de 34 points, et GPT-4 de 10.
+
+Une limite : [LoRA Learns Less and Forgets Less](https://arxiv.org/abs/2405.09673). Sur des domaines difficiles comme le code et les mathématiques, LoRA est resté nettement en dessous du fine-tuning complet, tout en conservant mieux ce que le modèle savait déjà. Une correction de faible rang ne peut déplacer le modèle que jusqu’à un certain point. C’est un bon premier pas. Ce n’est pas toujours le dernier.
+
+## Entre le prompt et les poids
+
+Jusqu’ici j’ai dessiné deux boîtes, le contexte et les poids, et une seule façon d’entrer dans la seconde : LoRA. La réalité comporte une bande entre les deux boîtes, et une bonne partie de la recherche actuelle s’y trouve. J’y vois trois familles.
+
+**1. Des notes que le système écrit pour lui-même.** La mémoire d’agent, comme dans [MemGPT](https://arxiv.org/abs/2310.08560), permet au modèle d’enregistrer des notes et de les relire plus tard. [ACE](https://arxiv.org/abs/2510.04618) tient un guide de stratégies et le révise après chaque tâche, à partir de ce qui a marché et de ce qui a échoué. C’est une vraie accumulation, et elle fonctionne avec un modèle fermé. **Mais cela reste le classeur. L’expert écrit désormais une partie des pages, et chaque page doit toujours être trouvée, relue et jugée fiable à chaque appel**.
+
+**2. Un contexte entraîné au lieu d’être écrit.** Le [prompt tuning](https://arxiv.org/abs/2104.08691) garde le modèle gelé et apprend par descente de gradient une courte suite de vecteurs, placée devant l’entrée. [Cartridges](https://arxiv.org/abs/2506.06266) fait la même chose pour un corpus entier : il entraîne hors ligne un cache compact, et a égalé le corpus complet placé dans le contexte avec 38,6 fois moins de mémoire. Ce sont des paramètres. Ils sont à côté du modèle au lieu d’être dedans.
+
+**3. Un document transformé en poids.** [Doc-to-LoRA](https://arxiv.org/abs/2602.15902) entraîne un second réseau qui lit un document et produit pour lui un adaptateur LoRA en une seule passe. Le modèle peut ensuite répondre à des questions sur le document sans le relire. Le [test-time training](https://arxiv.org/abs/2604.06169), l’entraînement au moment de l’inférence, va plus loin et met à jour une petite partie des poids pendant que le modèle lit.
+
+Trois choses que je retiens de cette bande :
+
+- **La direction.** Chacune de ces méthodes sort quelque chose du prompt pour le mettre dans quelque chose d’appris. La recherche avance vers le côté paramétrique.
+- **L’accès.** Seule la première famille fonctionne à travers une API qui accepte du texte. Les autres ont besoin de l’intérieur du modèle : son cache, un endroit où brancher un adaptateur, ou les poids eux-mêmes.
+- **La maturité.** Les notes sont d’usage courant, et le prompt tuning existe depuis des années. Le reste, ce sont des résultats de recherche. Pour une équipe qui commence aujourd’hui, LoRA reste l’outil pratique.
+
+## Le coût et les compétences
+
+« Tout le monde n’a pas les puces de Google. » C’est vrai, et cela compte moins qu’il n’y paraît.
+
+Les puces décident de qui peut **construire** un modèle de pointe à partir de rien. Il faut des centres de données. **Adapter** un modèle ouvert à votre entreprise peut se faire sur un seul GPU loué.
+
+Les vrais coûts sont ailleurs :
+
+- **Les données.** Transformer tickets, corrections et résultats en exemples d’entraînement propres. La plupart des entreprises ont la matière première et ne l’ont jamais organisée.
+- **L’évaluation.** On ne peut pas réentraîner sans risque si on ne sait pas mesurer que la nouvelle version est meilleure. C’est la compétence la plus rare, et il vous la faut même si vous ne faites jamais de fine-tuning.
+- **L’exploitation.** Servir un modèle, le surveiller, le réajuster quand le modèle de base change.
+
+C’est un écart de compétences, pas un écart de puces. Et c’est l’écart que j’ai décrit dans la partie 1 : beaucoup d’ingénieurs, peu de personnes formées à modifier des poids sans risque. C’est aussi la discipline MLOps que les équipes de ML classique avaient déjà construite.
+
+## Pourquoi je pense que la prochaine étape est ouverte
+
+Pour ajuster les deux mémoires, il faut avoir accès aux poids. Il en va de même pour presque tout ce qui se trouve entre le prompt et les poids : un cache entraîné, un adaptateur généré, des poids qui se mettent à jour pendant que le modèle lit. Avec un modèle fermé, cet accès est une faveur, et elle peut être retirée. Nous venons de le voir : en mai 2026, OpenAI a commencé à fermer sa plateforme de fine-tuning en libre-service, et après le 6 janvier 2027 plus personne ne pourra y lancer un nouvel entraînement.
+
+**Même quand on n’y touche jamais, des poids fermés ne sont pas vraiment gelés.** Ils sont gelés **pour vous**. Le fournisseur les change selon son propre calendrier. Une équipe de Stanford et Berkeley a [mesuré le « même » GPT-4](https://arxiv.org/abs/2307.09009) à trois mois d’écart et l’a trouvé nettement différent. Et un fine-tuning sur un modèle fermé meurt le jour où son modèle de base est retiré.
+
+**Avec des poids ouverts, vous tenez le fichier. Vous pouvez l’ajuster, le réduire, le faire tourner là où vos données ont le droit d’être, et le garder aussi longtemps que vous voulez.**
+
+Je dois être franc sur l’autre côté. **Le marché va pour l’instant dans le sens opposé, les meilleurs modèles fermés restent plus forts en capacité générale, et faire tourner son propre modèle est un vrai travail**. C’est donc mon point de vue, pas un fait :
+
+Le modèle de pointe reste, pour les questions rares et difficiles. Un petit modèle ouvert, ajusté sur vos propres données, prend le cœur stable et à fort volume du travail. Et le contexte porte ce qui a changé cette semaine.
+
+## Que faire en pratique
+
+- Garder le RAG et les outils pour les faits. C’est leur bonne place.
+- Commencer dès aujourd’hui à conserver le signal d’apprentissage : corrections, modifications, réponses acceptées et rejetées. Ce sont vos données d’entraînement, que vous les utilisiez cette année ou non.
+- Construire un jeu d’évaluation avant toute autre chose.
+- Choisir une tâche étroite, stable et à fort volume. Y ajuster un petit modèle ouvert avec LoRA. Comparer avec votre prompt actuel.
+- Réentraîner selon un calendrier, comme vous l’auriez fait pour n’importe quel autre modèle.
+- Placer au moins une personne qui sait lire une courbe de perte à côté des ingénieurs qui construisent les pipelines.
+
+> **Le contexte dit au modèle ce qui est vrai aujourd’hui.**
+>
+> **L’entraînement est ce qui le rend meilleur dans votre travail.**
+
+Il faut les deux. Pour l’instant, la plupart d’entre nous ne faisons que le premier.
+
+Si vous pouviez apprendre à un modèle une seule chose sur votre métier qui ne tient pas dans un prompt, laquelle serait-ce ? Dites-le-moi dans les commentaires.
+
+## Sources
+
+- Lewis et al., [Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks](https://arxiv.org/abs/2005.11401), NeurIPS 2020
+- Liu et al., [Lost in the Middle: How Language Models Use Long Contexts](https://arxiv.org/abs/2307.03172), TACL 2023
+- Hong, Troynikov et Huber, [Context Rot](https://www.trychroma.com/research/context-rot), Chroma, 2025
+- Modarressi et al., [NoLiMa: Long-Context Evaluation Beyond Literal Matching](https://arxiv.org/abs/2502.05167), ICML 2025
+- Kabongo, D’Souza et Auer, [Effective Context Selection in LLM-based Leaderboard Generation: An Empirical Study](https://arxiv.org/abs/2407.02409), NLDB 2024
+- Dherin et al., [Learning without training: The implicit dynamics of in-context learning](https://arxiv.org/abs/2507.16003), Google Research, 2025
+- Breunig, [How Long Contexts Fail](https://www.dbreunig.com/2025/06/22/how-contexts-fail-and-how-to-fix-them.html), 2025
+- Greshake et al., [Not What You’ve Signed Up For: Indirect Prompt Injection](https://arxiv.org/abs/2302.12173), 2023
+- Zou et al., [PoisonedRAG](https://arxiv.org/abs/2402.07867), 2024
+- Dong et al., [Memory Injection Attacks on LLM Agents via Query-Only Interaction](https://arxiv.org/abs/2503.03704), 2025
+- Anthropic, UK AI Security Institute et Alan Turing Institute, [A small number of samples can poison LLMs of any size](https://www.anthropic.com/research/small-samples-poison), 2025
+- Ovadia et al., [Fine-Tuning or Retrieval? Comparing Knowledge Injection in LLMs](https://arxiv.org/abs/2312.05934), 2023
+- Balaguer et al., [RAG vs Fine-tuning: Pipelines, Tradeoffs, and a Case Study on Agriculture](https://arxiv.org/abs/2401.08406), 2024
+- Lampinen et al., [On the generalization of language models from in-context learning and finetuning: a controlled study](https://arxiv.org/abs/2505.00661), Google DeepMind, 2025
+- Hu et al., [LoRA: Low-Rank Adaptation of Large Language Models](https://arxiv.org/abs/2106.09685), 2021
+- Dettmers et al., [QLoRA: Efficient Finetuning of Quantized LLMs](https://arxiv.org/abs/2305.14314), 2023
+- Zhao et al., [LoRA Land: 310 Fine-tuned LLMs that Rival GPT-4](https://arxiv.org/abs/2405.00732), 2024
+- Biderman et al., [LoRA Learns Less and Forgets Less](https://arxiv.org/abs/2405.09673), 2024
+- Packer et al., [MemGPT: Towards LLMs as Operating Systems](https://arxiv.org/abs/2310.08560), 2023
+- Zhang et al., [Agentic Context Engineering: Evolving Contexts for Self-Improving Language Models](https://arxiv.org/abs/2510.04618), ICLR 2026
+- Lester, Al-Rfou et Constant, [The Power of Scale for Parameter-Efficient Prompt Tuning](https://arxiv.org/abs/2104.08691), EMNLP 2021
+- Eyuboglu et al., [Cartridges: Lightweight and general-purpose long context representations via self-study](https://arxiv.org/abs/2506.06266), ICLR 2026
+- Charakorn et al., [Doc-to-LoRA: Learning to Instantly Internalize Contexts](https://arxiv.org/abs/2602.15902), ICML 2026
+- Feng et al., [In-Place Test-Time Training](https://arxiv.org/abs/2604.06169), ICLR 2026
+- Chen, Zaharia et Zou, [How Is ChatGPT’s Behavior Changing over Time?](https://arxiv.org/abs/2307.09009), 2023
+- Menlo Ventures, The State of Generative AI in the Enterprise, [2024](https://menlovc.com/2024-the-state-of-generative-ai-in-the-enterprise/) et [2025](https://menlovc.com/perspective/2025-the-state-of-generative-ai-in-the-enterprise/)
+- OpenAI, [API deprecations: update to self-serve fine-tuning](https://developers.openai.com/api/docs/deprecations), mai 2026

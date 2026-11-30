@@ -164,6 +164,10 @@ for (const { slug, locale, file } of posts.values()) {
   try {
     const { data } = matter(fs.readFileSync(file, 'utf8'))
     console.log(`• ${slug} (${locale})`)
+    if (data.draft === true) {
+      console.log('  front matter says draft: true — skipped')
+      continue
+    }
     if (data.notify === false) {
       console.log('  front matter says notify: false — skipped')
       continue
